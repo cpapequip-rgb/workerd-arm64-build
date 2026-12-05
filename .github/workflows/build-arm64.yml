@@ -1,0 +1,41 @@
+name: Build workerd ARM64
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build workerd without TCMalloc
+        run: |
+          set -eu
+          test "$(uname -m)" = aarch64
+          grep -Fq 'use_tcmalloc=False' Dockerfile.release
+
+          git clone --depth 1 --branch v1.20260515.1 \
+            https://github.com/cloudflare/workerd.git source
+
+          sed \
+            -e '/^COPY \.bazel-cache \/bazel-disk-cache$/d' \
+            -e '/^COPY --from=builder \/bazel-disk-cache \/\.bazel-cache$/d' \
+            Dockerfile.release > source/Dockerfile.release
+
+          docker buildx build --platform linux/arm64 --progress plain \
+            --target artifact --output type=local,dest=output \
+            --file source/Dockerfile.release source
+
+          ./output/workerd-linux-arm64 --version
+
+      - name: Save the executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: workerd-linux-arm64
+          path: output/workerd-linux-arm64
+          if-no-files-found: error
