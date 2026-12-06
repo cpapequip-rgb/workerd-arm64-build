@@ -16,9 +16,11 @@ COPY . .
 
 RUN echo "build:linux --repo_env=CC=/usr/lib/llvm-19/bin/clang" >> .bazelrc
 COPY .bazel-cache /bazel-disk-cache
-# pnpm version will be different depending on the value of `packageManager` field in package.json
-RUN npm install -g pnpm@latest
-RUN pnpm install
+# Keep Node typings at the baseline declared by this workerd release.
+# The upstream lockfile predates the release manifest and must be refreshed.
+RUN node -e 'const fs = require("node:fs"); const pkg = require("./package.json"); if (pkg.devDependencies["@types/node"] !== "^25.5.0") throw new Error("Unexpected @types/node range"); pkg.devDependencies["@types/node"] = "25.5.0"; fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");'
+RUN npm install -g "$(node -p 'require("./package.json").packageManager')"
+RUN pnpm install --no-frozen-lockfile
 
 RUN npm install -g --no-audit --no-fund @bazel/bazelisk
 RUN --mount=type=cache,id=mediese-workerd-arm64,target=/workerd-build-cache,sharing=locked bazelisk build --jobs=2 --disk_cache=/workerd-build-cache/actions --repository_cache=/workerd-build-cache/repositories --config=release_linux --@workerd//src/workerd/server:use_tcmalloc=False //src/workerd/server:workerd
