@@ -13,25 +13,50 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build workerd without TCMalloc
+      - name: Restore Bazel cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .workerd-build-cache
+          key: workerd-arm64-bazel-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: workerd-arm64-bazel-v1-
+
+      - name: Prepare ARM64 build image
         run: |
           set -eu
           test "$(uname -m)" = aarch64
-          grep -Fq 'use_tcmalloc=False' Dockerfile.release
+          git clone --depth 1 --branch v1.20260515.1 https://github.com/cloudflare/workerd.git source
+          # Keep the release toolchain, with compilation run separately so its cache survives failures.
+          awk '/^RUN --mount=type=cache.*bazelisk build/ { found=1; exit } /^COPY \.bazel-cache / { next } { print } END { if (!found) exit 1 }' Dockerfile.release > source/Dockerfile.ci
+          docker buildx build --platform linux/arm64 --progress plain --load --tag workerd-arm64-ci --file source/Dockerfile.ci source
 
-          git clone --depth 1 --branch v1.20260515.1 \
-            https://github.com/cloudflare/workerd.git source
-
-          sed \
-            -e '/^COPY \.bazel-cache \/bazel-disk-cache$/d' \
-            -e '/^COPY --from=builder \/bazel-disk-cache \/\.bazel-cache$/d' \
-            Dockerfile.release > source/Dockerfile.release
-
-          docker buildx build --platform linux/arm64 --progress plain \
-            --target artifact --output type=local,dest=output \
-            --file source/Dockerfile.release source
-
+      - name: Build workerd without TCMalloc
+        run: |
+          set -eu
+          mkdir -p .workerd-build-cache output
+          docker run --rm \
+            --mount "type=bind,src=$PWD/.workerd-build-cache,dst=/workerd-build-cache" \
+            --mount "type=bind,src=$PWD/output,dst=/output" \
+            workerd-arm64-ci sh -ec '
+              bazelisk build --jobs=2 --disk_cache=/workerd-build-cache/actions --repository_cache=/workerd-build-cache/repositories --config=release_linux --@workerd//src/workerd/server:use_tcmalloc=False //src/workerd/server:workerd
+              install -m 755 bazel-bin/src/workerd/server/workerd /output/workerd-linux-arm64
+            '
           ./output/workerd-linux-arm64 --version
+
+      - name: Prepare Bazel cache for upload
+        id: prepare-cache
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -d .workerd-build-cache/actions ]; then
+            sudo chown -R "$(id -u):$(id -g)" .workerd-build-cache
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload Bazel cache
+        if: ${{ !cancelled() && steps.prepare-cache.outputs.ready == 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: .workerd-build-cache
+          key: workerd-arm64-bazel-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Save the executable
         uses: actions/upload-artifact@v4
