@@ -25,6 +25,18 @@ jobs:
           set -eu
           test "$(uname -m)" = aarch64
           git clone --depth 1 --branch v1.20260515.1 https://github.com/cloudflare/workerd.git source
+          # Match the Node 25.5.0 declarations while preserving the noDelay default.
+          agent=source/src/node/internal/internal_http_agent.ts
+          grep -Fq 'readonly requests: NodeJS.ReadOnlyDict<IncomingMessage[]>' "$agent"
+          grep -Fq 'options: AgentOptions & { __proto__: null };' "$agent"
+          sed -i \
+            -e '/^  IncomingMessage,$/d' \
+            -e 's/ReadOnlyDict<IncomingMessage\[\]>/ReadOnlyDict<ClientRequest[]>/' \
+            -e 's/AgentOptions & { __proto__: null }/AgentOptions \& { __proto__: null; noDelay?: boolean }/' \
+            -e 's/constructor(options?: AgentOptions)/constructor(options?: AgentOptions \& { noDelay?: boolean })/' \
+            "$agent"
+          grep -Fq 'readonly requests: NodeJS.ReadOnlyDict<ClientRequest[]>' "$agent"
+          grep -Fq 'options: AgentOptions & { __proto__: null; noDelay?: boolean };' "$agent"
           # Keep the release toolchain, with compilation run separately so its cache survives failures.
           awk '/^RUN --mount=type=cache.*bazelisk build/ { found=1; exit } /^COPY \.bazel-cache / { next } { print } END { if (!found) exit 1 }' Dockerfile.release > source/Dockerfile.ci
           docker buildx build --platform linux/arm64 --progress plain --load --tag workerd-arm64-ci --file source/Dockerfile.ci source
@@ -37,7 +49,9 @@ jobs:
             --mount "type=bind,src=$PWD/.workerd-build-cache,dst=/workerd-build-cache" \
             --mount "type=bind,src=$PWD/output,dst=/output" \
             workerd-arm64-ci sh -ec '
-              bazelisk build --jobs=2 --disk_cache=/workerd-build-cache/actions --repository_cache=/workerd-build-cache/repositories --config=release_linux --@workerd//src/workerd/server:use_tcmalloc=False //src/workerd/server:workerd
+              set -- --jobs=2 --disk_cache=/workerd-build-cache/actions --repository_cache=/workerd-build-cache/repositories --config=release_linux --@workerd//src/workerd/server:use_tcmalloc=False
+              bazelisk build "$@" //src/node:node@tsproject
+              bazelisk build "$@" //src/workerd/server:workerd
               install -m 755 bazel-bin/src/workerd/server/workerd /output/workerd-linux-arm64
             '
           ./output/workerd-linux-arm64 --version
